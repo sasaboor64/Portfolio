@@ -40,6 +40,27 @@ class PanasonicAcTest {
         assertArrayEquals(quiet, PanasonicAc.encode(base.copy(quiet = true), Model.CKP))
     }
 
+    @Test fun dkePowerfulAndQuietUseTheBitsARealAcReads() {
+        // On a real DKE-type AC the documented quiet/powerful bits were reversed (user report):
+        // powerful = byte 21 bit 0, quiet = bit 5, like CKP.
+        val powerful = PanasonicAc.encode(State(power = true, powerful = true), Model.DKE)
+        val quiet = PanasonicAc.encode(State(power = true, quiet = true), Model.DKE)
+        assertEquals(0x01, powerful[21])
+        assertEquals(0x20, quiet[21])
+        assertEquals(PanasonicAc.checksum(powerful), powerful[26])
+    }
+
+    @Test fun horizontalSwingGoesInByte17OnRemotesThatHaveIt() {
+        for (h in PanasonicAc.SwingH.entries) {
+            val b = PanasonicAc.encode(State(power = true, swingH = h), Model.DKE)
+            assertEquals(h.code, b[17] and 0x0F)
+            assertEquals(PanasonicAc.checksum(b), b[26])
+        }
+        assertEquals(PanasonicAc.SwingH.FULL_LEFT.code, PanasonicAc.encode(State(swingH = PanasonicAc.SwingH.FULL_LEFT), Model.RKR)[17] and 0x0F)
+        // JKE and CKP remotes have no horizontal vane setting: byte 17 is left alone.
+        assertEquals(0x00, PanasonicAc.encode(State(swingH = PanasonicAc.SwingH.LEFT), Model.JKE)[17])
+    }
+
     @Test fun fieldsLandWhereTheProtocolSays() {
         val b = PanasonicAc.encode(State(power = true, mode = Mode.COOL, temp = 18, fan = Fan.HIGH, swing = Swing.P2), Model.DKE)
         assertEquals(1, b[13] and 1)

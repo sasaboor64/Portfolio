@@ -19,6 +19,9 @@ class AcController(private val prefs: SharedPreferences, private val ir: IrBlast
 
     val available get() = ir.available
 
+    /** The current remote type supports horizontal (side-to-side) swing. */
+    val hasSwingH get() = model == PanasonicAc.Model.DKE || model == PanasonicAc.Model.RKR
+
     /** Stores [new] and, if [send], transmits it. Returns false if the IR send failed. */
     fun update(new: PanasonicAc.State, send: Boolean): Result<Unit> {
         state = new
@@ -37,13 +40,14 @@ class AcController(private val prefs: SharedPreferences, private val ir: IrBlast
                 swing = PanasonicAc.Swing.valueOf(p[4]),
                 quiet = p[5] == "1",
                 powerful = p[6] == "1",
+                swingH = p.getOrNull(7)?.let { PanasonicAc.SwingH.valueOf(it) } ?: PanasonicAc.SwingH.AUTO,
             )
         }.getOrDefault(PanasonicAc.State())
     }
 
     private fun save(s: PanasonicAc.State) {
         val b = { v: Boolean -> if (v) "1" else "0" }
-        prefs.edit().putString(K_STATE, listOf(b(s.power), s.mode.name, s.temp, s.fan.name, s.swing.name, b(s.quiet), b(s.powerful)).joinToString(",")).apply()
+        prefs.edit().putString(K_STATE, listOf(b(s.power), s.mode.name, s.temp, s.fan.name, s.swing.name, b(s.quiet), b(s.powerful), s.swingH.name).joinToString(",")).apply()
     }
 
     companion object {

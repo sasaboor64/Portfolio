@@ -104,11 +104,11 @@ class MainActivity : Activity() {
     private lateinit var muteButton: ImageButton
     private lateinit var appsRow: LinearLayout
     private lateinit var appsScroll: View
-    private lateinit var tvTab: TextView
-    private lateinit var fanTab: TextView
+    private lateinit var tvTab: LinearLayout
+    private lateinit var fanTab: LinearLayout
     private lateinit var fanPanel: LinearLayout
     private lateinit var acPanel: LinearLayout
-    private lateinit var acTab: TextView
+    private lateinit var acTab: LinearLayout
     private val ac by lazy { AcController(prefs, irBlaster) }
     private lateinit var headerIcon: ImageView
     private val fan by lazy { FanController(this, prefs) }
@@ -1463,21 +1463,25 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- TV | Fan
 
-    private fun tab(label: String, iconRes: Int, onClick: () -> Unit) = TextView(this).apply {
-        text = label
-        textSize = 14f
+    /** A tab with its icon right next to the label, both centred in the tab. */
+    private fun tab(label: String, iconRes: Int, onClick: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
-        setTypeface(typeface, Typeface.BOLD)
-        val d = getDrawable(iconRes)!!.mutate().apply { setBounds(0, 0, dp(18), dp(18)) }
-        setCompoundDrawablesRelative(d, null, null, null)
-        compoundDrawablePadding = dp(6)
+        contentDescription = label
+        addView(ImageView(context).apply { setImageResource(iconRes) }, LinearLayout.LayoutParams(dp(18), dp(18)))
+        addView(TextView(context).apply {
+            text = label
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); onClick() }
     }
 
-    private fun styleTab(tab: TextView, selected: Boolean) {
+    private fun styleTab(tab: LinearLayout, selected: Boolean) {
         val fg = color(if (selected) R.color.accent else R.color.muted)
-        tab.setTextColor(fg)
-        tab.compoundDrawablesRelative[0]?.setTint(fg)
+        (tab.getChildAt(0) as ImageView).imageTintList = ColorStateList.valueOf(fg)
+        (tab.getChildAt(1) as TextView).setTextColor(fg)
         tab.background = if (selected) rounded(R.color.accent_container, 16) else ripple(null)
     }
 
@@ -1890,9 +1894,16 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(-1, -2))
 
         val swings = PanasonicAc.Swing.entries
-        label("AIR DIRECTION")
+        label("UP AND DOWN")
         p.addView(segmented(swings.map { it.label }, swings.indexOf(s.swing)) { acSet(s.copy(swing = swings[it])) },
             LinearLayout.LayoutParams(-1, -2))
+
+        if (ac.hasSwingH) {
+            val sides = PanasonicAc.SwingH.entries
+            label("SIDE TO SIDE")
+            p.addView(segmented(sides.map { it.label }, sides.indexOf(s.swingH)) { acSet(s.copy(swingH = sides[it])) },
+                LinearLayout.LayoutParams(-1, -2))
+        }
 
         val extras = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         extras.addView(chip("Powerful", null, if (s.powerful) R.color.accent_container else R.color.surface,

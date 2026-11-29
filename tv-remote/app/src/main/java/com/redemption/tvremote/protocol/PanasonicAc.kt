@@ -37,6 +37,11 @@ object PanasonicAc {
         AUTO(0xF, "Swing"), P1(1, "1"), P2(2, "2"), P3(3, "3"), P4(4, "4"), P5(5, "5")
     }
 
+    /** Horizontal vanes (side to side), on ACs/remotes that have them. */
+    enum class SwingH(val code: Int, val label: String) {
+        AUTO(0xD, "Swing"), FULL_LEFT(0x9, "◀◀"), LEFT(0xA, "◀"), MIDDLE(0x6, "Mid"), RIGHT(0xB, "▶"), FULL_RIGHT(0xC, "▶▶")
+    }
+
     /**
      * Remote families. Each starts from a message captured from a real remote, so bytes the
      * protocol docs don't explain are exactly what that remote sends.
@@ -60,8 +65,12 @@ object PanasonicAc {
 
         /** Horizontal vane control exists on these remotes. */
         internal val hasSwingH get() = this == DKE || this == RKR
-        /** CKP and RKR put quiet and powerful in each other's bit positions. */
-        internal val swappedQuiet get() = this == CKP || this == RKR
+        /**
+         * Which bit of byte 21 is "powerful" (the other is "quiet"). CKP and RKR use bit 0 for
+         * powerful per IRremoteESP8266; a real DKE-type AC was also observed to (user report,
+         * Nov 2026: the documented layout had the two reversed).
+         */
+        internal val swappedQuiet get() = this == CKP || this == RKR || this == DKE
     }
 
     data class State(
@@ -70,6 +79,7 @@ object PanasonicAc {
         val temp: Int = 24,
         val fan: Fan = Fan.AUTO,
         val swing: Swing = Swing.AUTO,
+        val swingH: SwingH = SwingH.AUTO,
         val quiet: Boolean = false,
         val powerful: Boolean = false,
     )
@@ -81,7 +91,7 @@ object PanasonicAc {
         val temp = if (state.mode == Mode.FAN) FAN_MODE_TEMP else state.temp.coerceIn(MIN_TEMP, MAX_TEMP)
         b[14] = (b[14] and 0xC1) or (temp shl 1)
         b[16] = ((state.fan.code + 3) shl 4) or state.swing.code
-        if (model.hasSwingH) b[17] = (b[17] and 0xF0) or 0x0D // horizontal: auto
+        if (model.hasSwingH) b[17] = (b[17] and 0xF0) or state.swingH.code
         val quietBit = if (model.swappedQuiet) 5 else 0
         val powerfulBit = if (model.swappedQuiet) 0 else 5
         b[21] = b[21] and ((1 shl quietBit) or (1 shl powerfulBit)).inv()
