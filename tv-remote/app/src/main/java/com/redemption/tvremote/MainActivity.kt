@@ -121,7 +121,7 @@ class MainActivity : Activity() {
     private val savedHost: String? get() = prefs.getString(KEY_HOST, null)
     private val savedName: String? get() = prefs.getString(KEY_NAME, null)
     private var fanMode: Boolean
-        get() = prefs.getBoolean(KEY_FAN_MODE, false)
+        get() = BuildConfig.FAN_ENABLED && prefs.getBoolean(KEY_FAN_MODE, false)
         set(v) { prefs.edit().putBoolean(KEY_FAN_MODE, v).apply() }
     /** TV brand for the infrared power codes. */
     private var tvIrBrand: TvIr.Brand
@@ -860,7 +860,8 @@ class MainActivity : Activity() {
         fanTab = tab("Fan", R.drawable.ic_fan) { switchMode(fan = true) }
         tabs.addView(tvTab, LinearLayout.LayoutParams(0, dp(36), 1f))
         tabs.addView(fanTab, LinearLayout.LayoutParams(0, dp(36), 1f))
-        col.addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        // The TV-only edition has no fan, so no TV | Fan switch.
+        if (BuildConfig.FAN_ENABLED) col.addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         // App shortcuts
         appsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1362,7 +1363,7 @@ class MainActivity : Activity() {
             }
         }
 
-        fanSection = section(body, "Atomberg fan") { card -> renderFanSettings(card) }
+        if (BuildConfig.FAN_ENABLED) fanSection = section(body, "Atomberg fan") { card -> renderFanSettings(card) }
 
         section(body, "Apps on the remote") { card ->
             val apps = appStore.load()
@@ -1391,7 +1392,9 @@ class MainActivity : Activity() {
             val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(16)) }
             val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
             pad.addView(text("${getString(R.string.app_name)} $version", 15f, R.color.text, bold = true))
-            pad.addView(text("No ads. No tracking. The app talks to your TV on your home network, and to Atomberg's servers only if you connect a fan over Wi-Fi.", 13f, R.color.muted),
+            pad.addView(text(if (BuildConfig.FAN_ENABLED)
+                "No ads. No tracking. The app talks to your TV on your home network, and to Atomberg's servers only if you connect a fan over Wi-Fi."
+                else "No ads. No tracking. The app only talks to your TV on your home network.", 13f, R.color.muted),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
             pad.addView(chip("Privacy policy", null, R.color.surface_hi) {
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL))) }
@@ -1485,6 +1488,7 @@ class MainActivity : Activity() {
     private fun onTvPower(on: Boolean) {
         val before = lastTvOn
         lastTvOn = on
+        if (!BuildConfig.FAN_ENABLED) return
         if (before == null || before == on) return // first report is the current state, not a change
         val follow = fan.follow
         val target = when {

@@ -7,7 +7,7 @@
 | `icon-512.png` | App icon (512×512) |
 | `feature-graphic-1024x500.png` | Feature graphic |
 | `screenshot-1-remote.png` … `screenshot-4-sony.png` | Phone screenshots (1080×2160) |
-| `../app/build/outputs/bundle/release/app-release.aab` | The upload itself (build it with `./gradlew bundleRelease`) |
+| `../release/remote-plus.aab` | The upload for this listing: the TV-only edition (`./gradlew bundleTvRelease`) |
 
 ## Store listing
 

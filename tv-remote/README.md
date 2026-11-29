@@ -1,5 +1,14 @@
 # Remote Plus: ad-free TV remote
 
+Two apps are built from this code (Gradle product flavors):
+
+| Edition | Package | What it is |
+|---|---|---|
+| **Remote Plus** (`tv`) | `com.redemption.remoteplus` | TV remote only. This is the Play Store listing. |
+| **Remote Plus + Fan** (`fan`) | `com.redemption.remoteplus.fan` | TV remote + Atomberg fan control. |
+
+Files in `release/`: `remote-plus.apk` / `.aab` (TV-only) and `remote-plus-fan.apk` / `.aab` (with fan).
+
 An ad-free Android phone app that controls Android TV / Google TV devices over Wi-Fi.
 It contains no ads, no analytics and no third-party SDKs, and it only talks to your TV.
 
@@ -33,7 +42,7 @@ It contains no ads, no analytics and no third-party SDKs, and it only talks to y
 
 ## Install
 
-Download `release/remote-plus.apk` onto your phone and open it. Allow
+Download `release/remote-plus.apk` (or `remote-plus-fan.apk`) onto your phone and open it. Allow
 "Install unknown apps" when Android asks. Requires Android 8.0 or newer.
 
 The first time you connect, the TV shows a 6-character code. Type it into the app to pair.
@@ -53,9 +62,10 @@ Without that file, release builds are signed with the debug key.
 
 ```
 cd tv-remote
-./gradlew assembleRelease        # APK -> app/build/outputs/apk/release/
-./gradlew bundleRelease          # AAB for Google Play
-./gradlew testDebugUnitTest      # protocol tests against a fake TV
+./gradlew assembleRelease        # both editions -> app/build/outputs/apk/{tv,fan}/release/
+./gradlew bundleTvRelease        # AAB for the Play listing (TV-only)
+./gradlew bundleFanRelease       # AAB for Remote Plus + Fan
+./gradlew testTvDebugUnitTest    # unit tests (fake TV, Sony, Atomberg, keyboard, trackpad, IR)
 ```
 
 The release APK is signed with the debug key so it can be sideloaded. Use your own

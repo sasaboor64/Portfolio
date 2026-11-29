@@ -20,8 +20,27 @@ android {
         applicationId = "com.redemption.remoteplus"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 10
+        versionName = "1.9"
+    }
+
+    // Two apps from one codebase:
+    //  - tv:  "Remote Plus", TV remote only (the existing Play listing).
+    //  - fan: "Remote Plus + Fan", TV remote plus Atomberg fan control.
+    flavorDimensions += "edition"
+    productFlavors {
+        create("tv") {
+            dimension = "edition"
+            applicationId = "com.redemption.remoteplus"
+            resValue("string", "app_name", "Remote Plus")
+            buildConfigField("boolean", "FAN_ENABLED", "false")
+        }
+        create("fan") {
+            dimension = "edition"
+            applicationId = "com.redemption.remoteplus.fan"
+            resValue("string", "app_name", "Remote Plus + Fan")
+            buildConfigField("boolean", "FAN_ENABLED", "true")
+        }
     }
 
     signingConfigs {
