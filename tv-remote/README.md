@@ -5,7 +5,7 @@ Two apps are built from this code (Gradle product flavors):
 | Edition | Package | What it is |
 |---|---|---|
 | **Remote Plus** (`tv`) | `com.redemption.remoteplus` | TV remote only. This is the Play Store listing. |
-| **Remote Plus + Fan** (`fan`) | `com.redemption.remoteplus.fan` | TV remote + Atomberg fan control. |
+| **Remote Plus + Fan** (`fan`) | `com.redemption.remoteplus.fan` | TV remote + Atomberg fan + Panasonic AC (infrared). |
 
 Files in `release/`: `remote-plus.apk` / `.aab` (TV-only) and `remote-plus-fan.apk` / `.aab` (with fan).
 
@@ -29,6 +29,10 @@ It contains no ads, no analytics and no third-party SDKs, and it only talks to y
 - **IR power for the TV**: on phones with an IR blaster, an IR button in the header switches the TV on or
   off even when it's fully off (Sony, Samsung, LG codes). On the Fan page, "TV + Fan on/off" switches both,
   using exact on/off codes where possible.
+- **Panasonic AC** (combo edition, IR blaster): power, 16–30 °C, mode, fan speed, air direction,
+  powerful / quiet. Sends the full state like the real remote; remote type (DKE, JKE, CKP, NKE, RKR)
+  is selectable in settings. Protocol written from IRremoteESP8266's documentation and checked
+  against real captured messages.
 - **Trackpad**: swipe to move, tap for OK, hold for a long-press OK. Switch to a classic
   D-pad with the chip in its corner or in ⚙.
 - Back, Home, Power, Input
@@ -86,6 +90,7 @@ Code layout:
 - `protocol/`: plain Kotlin with no Android dependencies, covered by `FakeTvTest`
 - `protocol/AtombergCloud.kt`, `protocol/AtombergIr.kt`, `FanController.kt`: Atomberg fan control
   (IR codes from the MIT-licensed github.com/dasshubham762/atomberg-integration)
+- `protocol/PanasonicAc.kt`, `AcController.kt`: Panasonic AC infrared
 - `protocol/SwipeStepper.kt`: trackpad swipe-to-step logic
 - `protocol/SonyBravia.kt`: Sony IP control (Action Menu, app list, app launch)
 - `AppShortcuts.kt`: app presets and storage

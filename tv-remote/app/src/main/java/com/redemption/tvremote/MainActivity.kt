@@ -45,6 +45,7 @@ import com.redemption.tvremote.protocol.AtombergIr
 import com.redemption.tvremote.protocol.ClientIdentity
 import com.redemption.tvremote.protocol.KeyCode
 import com.redemption.tvremote.protocol.KeyDirection
+import com.redemption.tvremote.protocol.PanasonicAc
 import com.redemption.tvremote.protocol.PairingClient
 import com.redemption.tvremote.protocol.RemoteClient
 import com.redemption.tvremote.protocol.SonyBravia
@@ -106,6 +107,9 @@ class MainActivity : Activity() {
     private lateinit var tvTab: TextView
     private lateinit var fanTab: TextView
     private lateinit var fanPanel: LinearLayout
+    private lateinit var acPanel: LinearLayout
+    private lateinit var acTab: TextView
+    private val ac by lazy { AcController(prefs, irBlaster) }
     private lateinit var headerIcon: ImageView
     private val fan by lazy { FanController(this, prefs) }
     private var fanState: AtombergCloud.State? = null
@@ -120,9 +124,15 @@ class MainActivity : Activity() {
 
     private val savedHost: String? get() = prefs.getString(KEY_HOST, null)
     private val savedName: String? get() = prefs.getString(KEY_NAME, null)
-    private var fanMode: Boolean
-        get() = BuildConfig.FAN_ENABLED && prefs.getBoolean(KEY_FAN_MODE, false)
-        set(v) { prefs.edit().putBoolean(KEY_FAN_MODE, v).apply() }
+    /** Which device the remote is showing. Fan and AC exist only in the combo edition. */
+    enum class Page { TV, FAN, AC }
+    private var page: Page
+        get() = if (!BuildConfig.FAN_ENABLED) Page.TV else
+            runCatching { Page.valueOf(prefs.getString(KEY_PAGE, null)!!) }
+                .getOrElse { if (prefs.getBoolean(KEY_FAN_MODE, false)) Page.FAN else Page.TV }
+        set(v) { prefs.edit().putString(KEY_PAGE, v.name).apply() }
+    private val fanMode: Boolean get() = page == Page.FAN
+    private val acMode: Boolean get() = page == Page.AC
     /** TV brand for the infrared power codes. */
     private var tvIrBrand: TvIr.Brand
         get() = runCatching { TvIr.Brand.valueOf(prefs.getString(KEY_TV_IR_BRAND, null)!!) }.getOrDefault(TvIr.Brand.SONY)
@@ -458,6 +468,7 @@ class MainActivity : Activity() {
 
     private fun send(code: Int, direction: KeyDirection = KeyDirection.SHORT) {
         if (fanMode && code == KeyCode.POWER) { if (direction == KeyDirection.SHORT) fanPowerToggle(); return }
+        if (acMode && code == KeyCode.POWER) { if (direction == KeyDirection.SHORT) acSet(ac.state.copy(power = !ac.state.power), now = true); return }
         val r = remote?.takeIf { it.isReady }
         if (r != null) { r.sendKey(code, direction); return }
         if (savedHost == null) {
@@ -557,7 +568,7 @@ class MainActivity : Activity() {
 
     private fun showKeyboardBar(tvValue: String, label: String = "", auto: Boolean) {
         if (remotePanel.visibility != View.VISIBLE) return
-        if (auto && fanMode) return // don't cover the fan page when a TV text box opens
+        if (auto && page != Page.TV) return // don't cover the fan/AC page when a TV text box opens
         val wasOpen = keyboardBar.visibility == View.VISIBLE
         keyboardAuto = auto && (!wasOpen || keyboardAuto)
         textSync.reset(tvValue)
@@ -671,14 +682,14 @@ class MainActivity : Activity() {
     private fun showRemotePanel() {
         devicesPanel.visibility = View.GONE
         remotePanel.visibility = View.VISIBLE
-        if (!fanMode) tvName.text = savedName ?: savedHost ?: "Choose a TV"
+        if (page == Page.TV) tvName.text = savedName ?: savedHost ?: "Choose a TV"
         if (savedHost == null) showNoTv()
         applyMode()
     }
 
     /** No TV chosen yet: the controls stay visible, the top-left box invites you to connect. */
     private fun showNoTv() {
-        if (!fanMode) tvName.text = "Choose a TV"
+        if (page == Page.TV) tvName.text = "Choose a TV"
         setStatus("Tap here to connect", Status.BUSY)
     }
 
@@ -717,7 +728,7 @@ class MainActivity : Activity() {
 
     private fun setStatus(text: String, status: Status, retry: Boolean = false, fromFan: Boolean = false) {
         if (!fromFan) tvStatus = Triple(text, status, retry)
-        if (fanMode && !fromFan) return
+        if (page != Page.TV && !fromFan) return
         statusText.text = if (retry) "$text · Tap to retry" else text
         statusText.setTextColor(color(if (status == Status.ERROR) R.color.danger else R.color.muted))
         (statusDot.background as GradientDrawable).setColor(color(when (status) {
@@ -826,7 +837,13 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = rounded(R.color.surface, 24)
             contentDescription = "Choose TV"
-            setOnClickListener { if (fanMode) openSettings(atFan = true) else showDevicesPanel() }
+            setOnClickListener {
+                when (page) {
+                    Page.FAN -> openSettings(atFan = true)
+                    Page.AC -> openSettings(atAc = true)
+                    Page.TV -> showDevicesPanel()
+                }
+            }
         }
         headerIcon = icon(R.drawable.ic_tv, R.color.text)
         device.addView(headerIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
@@ -856,10 +873,12 @@ class MainActivity : Activity() {
             background = rounded(R.color.surface, 20)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        tvTab = tab("TV", R.drawable.ic_tv) { switchMode(fan = false) }
-        fanTab = tab("Fan", R.drawable.ic_fan) { switchMode(fan = true) }
+        tvTab = tab("TV", R.drawable.ic_tv) { switchMode(Page.TV) }
+        fanTab = tab("Fan", R.drawable.ic_fan) { switchMode(Page.FAN) }
         tabs.addView(tvTab, LinearLayout.LayoutParams(0, dp(36), 1f))
         tabs.addView(fanTab, LinearLayout.LayoutParams(0, dp(36), 1f))
+        acTab = tab("AC", R.drawable.ic_ac) { switchMode(Page.AC) }
+        tabs.addView(acTab, LinearLayout.LayoutParams(0, dp(36), 1f))
         // The TV-only edition has no fan, so no TV | Fan switch.
         if (BuildConfig.FAN_ENABLED) col.addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
@@ -942,6 +961,8 @@ class MainActivity : Activity() {
         col.addView(controls, LinearLayout.LayoutParams(-1, 0, 1f))
         fanPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         col.addView(fanPanel, LinearLayout.LayoutParams(-1, 0, 1f))
+        acPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        col.addView(acPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         showNavigation()
         setReady(false)
         return ScrollView(this).apply { isFillViewport = true; addView(col, FrameLayout.LayoutParams(-1, -2)) }
@@ -1249,7 +1270,9 @@ class MainActivity : Activity() {
 
     private var fanSection: View? = null
 
-    private fun openSettings(atSony: Boolean = false, atFan: Boolean = false) {
+    private var acSection: View? = null
+
+    private fun openSettings(atSony: Boolean = false, atFan: Boolean = false, atAc: Boolean = false) {
         renderSettings()
         remotePanel.visibility = View.GONE
         devicesPanel.visibility = View.GONE
@@ -1258,6 +1281,7 @@ class MainActivity : Activity() {
         scroll.scrollTo(0, 0)
         if (atSony) scroll.post { sonySection?.let { scroll.smoothScrollTo(0, it.top) } }
         if (atFan) scroll.post { fanSection?.let { scroll.smoothScrollTo(0, it.top) } }
+        if (atAc) scroll.post { acSection?.let { scroll.smoothScrollTo(0, it.top) } }
     }
 
     private fun closeSettings() {
@@ -1364,6 +1388,7 @@ class MainActivity : Activity() {
         }
 
         if (BuildConfig.FAN_ENABLED) fanSection = section(body, "Atomberg fan") { card -> renderFanSettings(card) }
+        if (BuildConfig.FAN_ENABLED) acSection = section(body, "Panasonic AC") { card -> renderAcSettings(card) }
 
         section(body, "Apps on the remote") { card ->
             val apps = appStore.load()
@@ -1456,27 +1481,30 @@ class MainActivity : Activity() {
         tab.background = if (selected) rounded(R.color.accent_container, 16) else ripple(null)
     }
 
-    private fun switchMode(fan: Boolean) {
-        if (fanMode == fan) return
-        fanMode = fan
+    private fun switchMode(to: Page) {
+        if (page == to) return
+        page = to
         if (keyboardBar.visibility == View.VISIBLE) hideKeyboardBar()
         applyMode()
     }
 
-    /** Shows the TV controls or the fan page, and points the header at the TV or the fan. */
+    /** Shows the TV, fan or AC page, and points the header at that device. */
     private fun applyMode() {
-        if (!::fanPanel.isInitialized) return
-        val f = fanMode
-        styleTab(tvTab, !f); styleTab(fanTab, f)
-        appsScroll.visibility = if (f) View.GONE else View.VISIBLE
-        remoteControls.visibility = if (f) View.GONE else View.VISIBLE
-        fanPanel.visibility = if (f) View.VISIBLE else View.GONE
-        headerIcon.setImageResource(if (f) R.drawable.ic_fan else R.drawable.ic_tv)
-        if (f) {
+        if (!::fanPanel.isInitialized || !::acPanel.isInitialized) return
+        val p = page
+        styleTab(tvTab, p == Page.TV); styleTab(fanTab, p == Page.FAN); styleTab(acTab, p == Page.AC)
+        appsScroll.visibility = if (p == Page.TV) View.VISIBLE else View.GONE
+        remoteControls.visibility = if (p == Page.TV) View.VISIBLE else View.GONE
+        fanPanel.visibility = if (p == Page.FAN) View.VISIBLE else View.GONE
+        acPanel.visibility = if (p == Page.AC) View.VISIBLE else View.GONE
+        headerIcon.setImageResource(when (p) { Page.FAN -> R.drawable.ic_fan; Page.AC -> R.drawable.ic_ac; Page.TV -> R.drawable.ic_tv })
+        if (p != Page.FAN) main.removeCallbacks(fanPoll)
+        if (p == Page.FAN) {
             renderFanPanel()
             refreshFan()
+        } else if (p == Page.AC) {
+            renderAcPanel()
         } else {
-            main.removeCallbacks(fanPoll)
             tvName.text = savedName ?: savedHost ?: "Choose a TV"
             val (t, st, retry) = tvStatus
             if (savedHost == null) showNoTv() else setStatus(t, st, retry)
@@ -1761,6 +1789,147 @@ class MainActivity : Activity() {
         toast(if (tvDone != null) "TV $tvDone · fan ${if (on) "on" else "off"}" else "Fan ${if (on) "on" else "off"} · couldn't reach the TV")
     }
 
+    // ---------------------------------------------------------------- Panasonic AC (infrared)
+
+    private val acSend = Runnable {
+        ac.update(ac.state, send = true).onFailure { toast("Infrared failed: ${it.message}") }
+    }
+
+    /**
+     * Applies a change. While the AC is off, setting changes are only remembered (like the real
+     * remote's display); switching power sends straight away. Other changes are sent 350 ms
+     * after the last tap, so tapping + three times sends one message.
+     */
+    private fun acSet(new: PanasonicAc.State, now: Boolean = false) {
+        val powerChanged = new.power != ac.state.power
+        ac.update(new, send = false)
+        renderAcPanel()
+        main.removeCallbacks(acSend)
+        if (!new.power && !powerChanged) return
+        if (!ac.available) return toast("This phone has no IR blaster")
+        if (now || powerChanged) main.post(acSend) else main.postDelayed(acSend, 350)
+    }
+
+    private fun acHeader() {
+        val s = ac.state
+        tvName.text = "Panasonic AC"
+        if (!ac.available) return setStatus("Needs a phone with an IR blaster", Status.ERROR, fromFan = true)
+        setStatus(if (s.power) "Infrared · ${s.mode.label} · ${if (s.mode == PanasonicAc.Mode.FAN) "fan only" else "${s.temp}°"}"
+            else "Infrared · off", Status.OK, fromFan = true)
+    }
+
+    /** A row of equal-width options with one selected. */
+    private fun segmented(labels: List<String>, selected: Int, onPick: (Int) -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        background = rounded(R.color.surface, 16)
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        labels.forEachIndexed { i, label ->
+            val sel = i == selected
+            addView(TextView(context).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(color(if (sel) R.color.accent else R.color.muted))
+                background = if (sel) rounded(R.color.accent_container, 12) else ripple(null)
+                setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); onPick(i) }
+            }, LinearLayout.LayoutParams(0, dp(38), 1f))
+        }
+    }
+
+    private fun renderAcPanel() {
+        acHeader()
+        val p = acPanel
+        p.removeAllViews()
+        if (!ac.available) {
+            p.addView(icon(R.drawable.ic_ac, R.color.muted), LinearLayout.LayoutParams(dp(56), dp(56)).apply { topMargin = dp(48) })
+            p.addView(text("AC control needs an IR blaster", 18f, R.color.text, bold = true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            p.addView(text("This phone doesn't have one, so it can't send infrared to the AC.", 14f, R.color.muted).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            return
+        }
+        val s = ac.state
+        val on = s.power
+
+        // Power
+        val power = iconButton(R.drawable.ic_power, "AC power", 80,
+            bg = if (on) R.color.accent_container else R.color.surface, tint = if (on) R.color.accent else R.color.text)
+        bindTap(power) { acSet(s.copy(power = !on), now = true) }
+        p.addView(power, LinearLayout.LayoutParams(dp(80), dp(80)).apply { topMargin = dp(16) })
+
+        // Temperature  −  24°  +
+        val tempRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val fanOnly = s.mode == PanasonicAc.Mode.FAN
+        val minus = iconButton(R.drawable.ic_minus, "Colder", 56)
+        bindTap(minus) { if (!fanOnly) acSet(s.copy(temp = (s.temp - 1).coerceAtLeast(PanasonicAc.MIN_TEMP))) }
+        val plus = iconButton(R.drawable.ic_plus, "Warmer", 56)
+        bindTap(plus) { if (!fanOnly) acSet(s.copy(temp = (s.temp + 1).coerceAtMost(PanasonicAc.MAX_TEMP))) }
+        val temp = text(if (fanOnly) "Fan" else "${s.temp}°", 52f, if (on) R.color.text else R.color.muted, bold = true).apply {
+            gravity = Gravity.CENTER
+        }
+        tempRow.addView(minus, LinearLayout.LayoutParams(dp(56), dp(56)))
+        tempRow.addView(temp, LinearLayout.LayoutParams(dp(150), -2))
+        tempRow.addView(plus, LinearLayout.LayoutParams(dp(56), dp(56)))
+        p.addView(tempRow, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+        p.addView(text(if (on) "On · point your phone at the AC" else "Off · settings are sent when you turn it on", 12f, R.color.muted).apply {
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        fun label(t: String) = p.addView(text(t, 12f, R.color.muted, bold = true).apply { letterSpacing = 0.08f },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14); bottomMargin = dp(6) })
+
+        val modes = PanasonicAc.Mode.entries
+        label("MODE")
+        p.addView(segmented(modes.map { it.label }, modes.indexOf(s.mode)) { acSet(s.copy(mode = modes[it])) },
+            LinearLayout.LayoutParams(-1, -2))
+
+        val fans = PanasonicAc.Fan.entries
+        label("FAN SPEED")
+        p.addView(segmented(fans.map { it.label }, fans.indexOf(s.fan)) { acSet(s.copy(fan = fans[it])) },
+            LinearLayout.LayoutParams(-1, -2))
+
+        val swings = PanasonicAc.Swing.entries
+        label("AIR DIRECTION")
+        p.addView(segmented(swings.map { it.label }, swings.indexOf(s.swing)) { acSet(s.copy(swing = swings[it])) },
+            LinearLayout.LayoutParams(-1, -2))
+
+        val extras = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        extras.addView(chip("Powerful", null, if (s.powerful) R.color.accent_container else R.color.surface,
+            if (s.powerful) R.color.accent else R.color.text, small = true) {
+            acSet(s.copy(powerful = !s.powerful, quiet = false))
+        })
+        extras.addView(chip("Quiet", null, if (s.quiet) R.color.accent_container else R.color.surface,
+            if (s.quiet) R.color.accent else R.color.text, small = true) {
+            acSet(s.copy(quiet = !s.quiet, powerful = false))
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+        p.addView(extras, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+        p.addView(text("Remote type ${ac.model.label} · change in ⚙ if the AC doesn't respond", 12f, R.color.muted).apply {
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+    }
+
+    private fun renderAcSettings(card: LinearLayout) {
+        val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(6)) }
+        pad.addView(text(if (ac.available)
+            "Controlled with this phone's IR blaster. Pick the remote type that matches your AC's remote " +
+                "(the model number is on the back of the remote or inside its battery cover). If the AC doesn't beep, try another type."
+            else "This phone has no IR blaster, so it can't control the AC.", 13f, R.color.muted).apply { setLineSpacing(0f, 1.15f) })
+        card.addView(pad)
+        if (!ac.available) return
+        PanasonicAc.Model.entries.forEach { m ->
+            card.addView(optionRow(m.label + if (m == PanasonicAc.Model.DKE) " (most common)" else "", m.remotes, ac.model == m) {
+                ac.model = m; renderSettings()
+            })
+        }
+        val test = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(12), dp(8), dp(12), dp(14)) }
+        test.addView(chip("Test: turn AC on", null, R.color.surface_hi) {
+            acSet(ac.state.copy(power = true), now = true); toast("Sent. Did the AC beep?")
+        })
+        card.addView(test)
+    }
+
     // ---------------------------------------------------------------- fan settings
 
     private fun renderFanSettings(card: LinearLayout) {
@@ -2026,6 +2195,7 @@ class MainActivity : Activity() {
         private const val KEY_MENU_HINT_SHOWN = "menu_hint_shown"
         private const val KEY_SONY_PSK = "sony_psk"
         private const val KEY_FAN_MODE = "fan_mode"
+        private const val KEY_PAGE = "page"
         private const val KEY_SENSITIVITY = "trackpad_sensitivity"
         private const val KEY_TV_IR_BRAND = "tv_ir_brand"
         const val ATOMBERG_PORTAL = "https://developer.atomberg-iot.com"
