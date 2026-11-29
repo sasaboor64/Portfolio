@@ -17,18 +17,46 @@ class AtombergTest {
 
     // ---------------------------------------------------------------- infrared
 
-    @Test fun irCodesDecodeToNecTimings() {
+    /** Raw captures of an original Atomberg remote (MIT, dasshubham762/atomberg-integration). */
+    private val captures = mapOf(
+        "POWER" to "JgBQAAABH44TERMREhISERMSEhISEhESEzUSNRMRExIRNhI1EzUSNRM1EhISEhETEjUTERIREzYRExE2EzQTNRISEjYRNhMREgAFQAABHkcTAA0F",
+        "SPEED_1" to "JgBUAAUACa8AAR6PEhITERIRExETEhISEhIREhI1EzUTERMREjYSNRI2EjUTNRI2ERISNhISEhETERM1EhISEhI1ExETNBM2ETYSEhMABT0AASFHEgANBQ==",
+        "SPEED_2" to "JgBsAAQAAocEAAUeCAACkx0ACh4HAAKQCgAFDAkABPsAAR+PEhITERIRExETEhISERMREhI2EjUTERITETYSNRM0EzUSExESEhISEhI1ExETERM1EjUSNhI1EzQTEhI2ETYTERIABUEAAR5IEQANBQ==",
+        "SPEED_3" to "JgCGAAUABRYEAAfeFAAExxIABQQVAAoZBAAC4RoOBwAMgAQACgUEAAKHBAAFHgUAAocTAAo3BQAEBwABH44TEhISERMREhMRExETERIREzYRNhISEhISNRM0EzYRNhISEjUTERM1EhISEhETETYTNBMREzUSEhI1EzUSNRMREwAFQAABH0cSAA0F",
+        "SPEED_4" to "JgBkAAUABz4HAAoWBwACtQABH44SEhMREhISERMSEhISEhETETYTNBMRExESNhI1EzUSNRM1EjYREhISEjYSERMREzUSEhISEjUTNRIREzYRNhISEgAFQAABH0cTAAv1AAEfRxMADQU=",
+        "SPEED_5" to "JgBQAAABH48SEhISEhIRExIRExETERMREjYSNRMRExETNBM2ETYSNRMRExESEhI2EhIREhISEjYSNRM1EjYREhI2EjUTNRISEgAFQAABH0cTAA0F",
+        "BOOST" to "JgBYAAYABRMEAArMAAEfjhMRExETEhISERISEhISExESNRM1EhISEhI1EzUSNRM1EjYRNhM0EzUSEhISEhISNRMRExESEhISEjYRNhM0ExETAAVAAAEeSBIADQU=",
+        "SLEEP" to "JgBQAAABH44TERMRExETERISEhISEhISETYTNBMRExETNRI2ETYSNRMREzQTNhE2EhITERISEjUTNRISEhIRExE2EzQTNRISEgAFQAABHkcTAA0F",
+        "TIMER" to "JgBQAAABHZASEhISEhETERMRExIREhISEjYSNRMREhISNhI1EjYSNRMREjYSNRISEzQTERMSEjUSNhESExETNRIREzYRNhISEwAFPwABH0cSAA0F",
+        "LIGHT" to "JgBsAAQACE8EAAKIBgAKQQQAAoYEAAUdBAAChwUAB8EFAAvcBgADBwABHpARExESExETERMREhETEhISETYTNRIRExETNhE2EjUTNRI1EzUSNRISEjYSERMREzUSEhISEhISNRMREzUSNRISEgANBQ==",
+    )
+
+    /** Finds the NEC frame in raw durations and returns its 32-bit value (LSB-first). */
+    private fun necValue(d: IntArray): Long {
+        val i = d.indices.first { it % 2 == 0 && d[it] in 8500..10000 && d[it + 1] in 4000..5000 }
+        var v = 0L
+        for (bit in 0 until 32) if (d[i + 3 + bit * 2] > 1000) v = v or (1L shl bit)
+        return v
+    }
+
+    @Test fun cleanSignalsCarryExactlyWhatTheOriginalRemoteSends() {
+        for (b in AtombergIr.Button.entries) {
+            val original = necValue(AtombergIr.decodeBroadlink(captures.getValue(b.name)))
+            assertEquals("$b", original, necValue(b.pattern))
+            assertEquals(AtombergIr.ADDRESS.toLong(), original and 0xFFFF)
+        }
+    }
+
+    @Test fun cleanSignalsSuitEveryPhonesIrHardware() {
         for (b in AtombergIr.Button.entries) {
             val p = b.pattern
-            assertTrue("$b is empty", p.size > 60)
+            assertTrue("$b must start with the NEC leader", p[0] == 9000 && p[1] == 4500)
             assertTrue("$b has an odd number of entries (ends on a pulse)", p.size % 2 == 1)
-            assertTrue("$b has a non-positive duration", p.all { it > 0 })
-            assertTrue("$b is longer than Android's 2 s limit", p.sum() < 2_000_000)
+            assertTrue("$b durations must be positive and under 65.5 ms", p.all { it in 1..65_535 })
+            assertTrue("$b is short", p.sum() < 200_000)
         }
-        // POWER starts with the NEC leader: ~9 ms on, ~4.5 ms off.
-        val power = AtombergIr.Button.POWER.pattern
-        assertTrue(power[0] in 8500..10000)
-        assertTrue(power[1] in 4000..5000)
+        // The raw recordings broke that rule (stray pulses and >65 ms silences):
+        assertTrue(captures.values.any { cap -> AtombergIr.decodeBroadlink(cap).any { it > 65_535 } })
     }
 
     @Test fun broadlinkDecodingHandlesLongDurations() {
