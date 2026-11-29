@@ -20,8 +20,8 @@ android {
         applicationId = "com.redemption.remoteplus"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
     }
 
     signingConfigs {
@@ -44,6 +44,10 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -60,4 +64,6 @@ dependencies {
     // Used only to create the self-signed client certificate the TV pairs with.
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     testImplementation("junit:junit:4.13.2")
+    // Android ships org.json; plain JVM unit tests need a real implementation.
+    testImplementation("org.json:json:20240303")
 }

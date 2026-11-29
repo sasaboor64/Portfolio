@@ -13,6 +13,10 @@ It contains no ads, no analytics and no third-party SDKs, and it only talks to y
   name or link, and reorder or remove them. On a Sony Bravia, import the exact app list from the TV.
 - **Sony Bravia extras** (with IP control on): Menu opens Sony's Action Menu / Quick Settings
   bar, and apps launch through Sony's own app control.
+- **Atomberg fan**: a TV | Fan switch at the top. Power, speed 1–5 and Boost, sleep, timer and light,
+  over Wi-Fi (Atomberg's official developer API, with your own API key) or the phone's IR blaster,
+  using the original remote's codes. "Fan follows TV" turns the fan on (and optionally off) with the TV
+  while the app is open.
 - **Trackpad**: swipe to move, tap for OK, hold for a long-press OK. Switch to a classic
   D-pad with the chip in its corner or in ⚙.
 - Back, Home, Power, Input
@@ -67,6 +71,9 @@ The app speaks the Android TV Remote protocol v2, the same one Google's own remo
 Code layout:
 
 - `protocol/`: plain Kotlin with no Android dependencies, covered by `FakeTvTest`
+- `protocol/AtombergCloud.kt`, `protocol/AtombergIr.kt`, `FanController.kt`: Atomberg fan control
+  (IR codes from the MIT-licensed github.com/dasshubham762/atomberg-integration)
+- `protocol/SwipeStepper.kt`: trackpad swipe-to-step logic
 - `protocol/SonyBravia.kt`: Sony IP control (Action Menu, app list, app launch)
 - `AppShortcuts.kt`: app presets and storage
 - `TrackpadView.kt`: the swipe trackpad

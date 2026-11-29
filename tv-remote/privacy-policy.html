@@ -18,7 +18,7 @@
 <body>
 <main>
   <h1>Remote Plus – Privacy Policy</h1>
-  <p class="muted">Last updated: 23 November 2026</p>
+  <p class="muted">Last updated: 29 November 2026</p>
 
   <p>Remote Plus is a remote control for smart TVs on your home network. It has no ads, no analytics
   and no third-party SDKs. It does not collect, sell or share personal data.</p>
@@ -29,19 +29,27 @@
     <li>The name and local network address of the TV you choose.</li>
     <li>A security certificate the app creates so your TV can recognise it after pairing.</li>
     <li>If you use Sony IP control: the Pre-Shared Key you type in, and your TV's app list and app icons.</li>
+    <li>If you connect an Atomberg fan over Wi-Fi: the API key and refresh token you create on Atomberg's
+    developer portal, and which fan to control.</li>
     <li>Your settings: which apps are on the remote, what the Menu button does, trackpad or D-pad.</li>
   </ul>
   <p>Uninstalling the app or clearing its storage deletes all of it.</p>
 
   <h2>Who the app talks to</h2>
-  <p>Only your TV, directly over your local Wi-Fi network. Nothing is sent to the developer or to any
-  other server. When you tap an app shortcut, the app asks your TV to open that app; your TV may then
+  <p>Your TV, directly over your local Wi-Fi network. Nothing is ever sent to the developer.</p>
+  <p><b>Atomberg fans (optional).</b> If you connect an Atomberg fan over Wi-Fi, the app sends your fan
+  commands (for example power, speed or light) and your own Atomberg API key and refresh token directly
+  to Atomberg's official developer API (api.developer.atomberg-iot.com), and reads your fan's state from it.
+  This happens only when you use the fan controls or turn on "Fan follows TV". Atomberg's own privacy
+  policy applies to that data. Infrared fan control sends nothing over the network.</p>
+  <p> When you tap an app shortcut, the app asks your TV to open that app; your TV may then
   contact that app's own service, as it would with its physical remote.</p>
 
   <h2>Permissions</h2>
   <ul>
     <li><b>Network access and Wi-Fi state</b>: to find TVs on your network and send them commands.</li>
     <li><b>Vibration</b>: for button-press feedback.</li>
+    <li><b>Infrared</b>: to control an Atomberg fan through your phone's IR blaster, on phones that have one.</li>
   </ul>
 
   <h2>Children</h2>
@@ -53,8 +61,9 @@
   <h2>Contact</h2>
   <p>Questions? Use the developer contact email shown on the app's Google Play page.</p>
 
-  <p class="muted">Remote Plus is an independent app and is not affiliated with Sony, Google or any TV maker.
-  Android TV and Google TV are trademarks of Google LLC. BRAVIA is a trademark of Sony Group Corporation.</p>
+  <p class="muted">Remote Plus is an independent app and is not affiliated with Sony, Google, Atomberg or any TV maker.
+  Android TV and Google TV are trademarks of Google LLC. BRAVIA is a trademark of Sony Group Corporation.
+  Atomberg is a trademark of Atomberg Technologies.</p>
 </main>
 </body>
 </html>

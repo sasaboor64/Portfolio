@@ -40,6 +40,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import com.redemption.tvremote.protocol.AtombergCloud
+import com.redemption.tvremote.protocol.AtombergIr
 import com.redemption.tvremote.protocol.ClientIdentity
 import com.redemption.tvremote.protocol.KeyCode
 import com.redemption.tvremote.protocol.KeyDirection
@@ -99,6 +101,15 @@ class MainActivity : Activity() {
     private lateinit var volumeLabel: TextView
     private lateinit var muteButton: ImageButton
     private lateinit var appsRow: LinearLayout
+    private lateinit var appsScroll: View
+    private lateinit var tvTab: TextView
+    private lateinit var fanTab: TextView
+    private lateinit var fanPanel: LinearLayout
+    private lateinit var headerIcon: ImageView
+    private val fan by lazy { FanController(this, prefs) }
+    private var fanState: AtombergCloud.State? = null
+    private var irSpeed: Int? = null
+    private var lastTvOn: Boolean? = null
     private lateinit var settingsPanel: View
     private lateinit var settingsBody: LinearLayout
     private lateinit var keyboardBar: View
@@ -108,6 +119,12 @@ class MainActivity : Activity() {
 
     private val savedHost: String? get() = prefs.getString(KEY_HOST, null)
     private val savedName: String? get() = prefs.getString(KEY_NAME, null)
+    private var fanMode: Boolean
+        get() = prefs.getBoolean(KEY_FAN_MODE, false)
+        set(v) { prefs.edit().putBoolean(KEY_FAN_MODE, v).apply() }
+    private var sensitivity: String
+        get() = prefs.getString(KEY_SENSITIVITY, "medium") ?: "medium"
+        set(v) { prefs.edit().putString(KEY_SENSITIVITY, v).apply() }
     private var useTrackpad: Boolean
         get() = prefs.getBoolean(KEY_TRACKPAD, true)
         set(v) { prefs.edit().putBoolean(KEY_TRACKPAD, v).apply() }
@@ -139,6 +156,7 @@ class MainActivity : Activity() {
         root.addView(devicesPanel, FrameLayout.LayoutParams(-1, -1))
         root.addView(remotePanel, FrameLayout.LayoutParams(-1, -1))
         root.addView(settingsPanel, FrameLayout.LayoutParams(-1, -1))
+        applyMode()
         keyboardBar = buildKeyboardBar().apply { visibility = View.GONE }
         root.addView(keyboardBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -167,11 +185,13 @@ class MainActivity : Activity() {
         // Look for the TV by name so we can switch back to its IPv4 address.
         if (savedHost?.let { !isIpv4(it) } == true && remotePanel.visibility == View.VISIBLE) discovery.start()
         if (remotePanel.visibility == View.VISIBLE) savedHost?.let { connect(it) } ?: showNoTv()
+        if (fanMode) refreshFan()
         else if (devicesPanel.visibility == View.VISIBLE) discovery.start()
     }
 
     override fun onStop() {
         super.onStop()
+        main.removeCallbacks(fanPoll)
         started = false
         discovery.stop()
         disconnect()
@@ -180,6 +200,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         io.shutdownNow()
+        fan.shutdown()
         web.shutdownNow()
     }
 
@@ -215,8 +236,12 @@ class MainActivity : Activity() {
 
     private fun withIdentity(block: (ClientIdentity) -> Unit) {
         io.execute {
-            val id = identity ?: ClientIdentity.loadOrCreate(File(filesDir, "client.p12"), "tvremote")
-                .also { identity = it }
+            val id = identity ?: try {
+                ClientIdentity.loadOrCreate(File(filesDir, "client.p12"), "tvremote").also { identity = it }
+            } catch (e: Exception) {
+                main.post { setStatus("Couldn't set up the security key: ${e.message}", Status.ERROR, retry = true) }
+                return@execute
+            }
             block(id)
         }
     }
@@ -260,6 +285,7 @@ class MainActivity : Activity() {
     }
 
     private fun disconnect() {
+        lastTvOn = null
         lastField = null
         if (::keyboardBar.isInitialized && keyboardBar.visibility == View.VISIBLE) hideKeyboardBar()
         remote?.close(); remote = null
@@ -295,6 +321,10 @@ class MainActivity : Activity() {
 
                     override fun onTextField(field: RemoteClient.TextField?, opened: Boolean) {
                         main.post { if (remote === client) onTvTextField(field, opened) }
+                    }
+
+                    override fun onPower(isOn: Boolean) {
+                        main.post { if (remote === client) onTvPower(isOn) }
                     }
 
                     override fun onVolume(level: Int, max: Int, muted: Boolean) {
@@ -411,6 +441,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- sending
 
     private fun send(code: Int, direction: KeyDirection = KeyDirection.SHORT) {
+        if (fanMode && code == KeyCode.POWER) { if (direction == KeyDirection.SHORT) fanPowerToggle(); return }
         val r = remote?.takeIf { it.isReady }
         if (r != null) { r.sendKey(code, direction); return }
         if (savedHost == null) {
@@ -510,6 +541,7 @@ class MainActivity : Activity() {
 
     private fun showKeyboardBar(tvValue: String, label: String = "", auto: Boolean) {
         if (remotePanel.visibility != View.VISIBLE) return
+        if (auto && fanMode) return // don't cover the fan page when a TV text box opens
         val wasOpen = keyboardBar.visibility == View.VISIBLE
         keyboardAuto = auto && (!wasOpen || keyboardAuto)
         textSync.reset(tvValue)
@@ -623,13 +655,14 @@ class MainActivity : Activity() {
     private fun showRemotePanel() {
         devicesPanel.visibility = View.GONE
         remotePanel.visibility = View.VISIBLE
-        tvName.text = savedName ?: savedHost ?: "Choose a TV"
+        if (!fanMode) tvName.text = savedName ?: savedHost ?: "Choose a TV"
         if (savedHost == null) showNoTv()
+        applyMode()
     }
 
     /** No TV chosen yet: the controls stay visible, the top-left box invites you to connect. */
     private fun showNoTv() {
-        tvName.text = "Choose a TV"
+        if (!fanMode) tvName.text = "Choose a TV"
         setStatus("Tap here to connect", Status.BUSY)
     }
 
@@ -663,7 +696,12 @@ class MainActivity : Activity() {
         muteButton.imageTintList = ColorStateList.valueOf(color(if (muted) R.color.accent else R.color.text))
     }
 
-    private fun setStatus(text: String, status: Status, retry: Boolean = false) {
+    /** Last TV status, kept while the fan page is showing so it can be restored. */
+    private var tvStatus: Triple<String, Status, Boolean> = Triple("Not connected", Status.BUSY, false)
+
+    private fun setStatus(text: String, status: Status, retry: Boolean = false, fromFan: Boolean = false) {
+        if (!fromFan) tvStatus = Triple(text, status, retry)
+        if (fanMode && !fromFan) return
         statusText.text = if (retry) "$text · Tap to retry" else text
         statusText.setTextColor(color(if (status == Status.ERROR) R.color.danger else R.color.muted))
         (statusDot.background as GradientDrawable).setColor(color(when (status) {
@@ -671,7 +709,7 @@ class MainActivity : Activity() {
             Status.BUSY -> R.color.warn
             Status.ERROR -> R.color.danger
         }))
-        statusText.setOnClickListener(if (retry) View.OnClickListener { savedHost?.let { connect(it) } } else null)
+        statusText.setOnClickListener(if (retry && !fromFan) View.OnClickListener { savedHost?.let { connect(it) } } else null)
         statusText.isClickable = retry
     }
 
@@ -772,9 +810,10 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = rounded(R.color.surface, 24)
             contentDescription = "Choose TV"
-            setOnClickListener { showDevicesPanel() }
+            setOnClickListener { if (fanMode) openSettings(atFan = true) else showDevicesPanel() }
         }
-        device.addView(icon(R.drawable.ic_tv, R.color.text), LinearLayout.LayoutParams(dp(22), dp(22)))
+        headerIcon = icon(R.drawable.ic_tv, R.color.text)
+        device.addView(headerIcon, LinearLayout.LayoutParams(dp(22), dp(22)))
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         tvName = text("TV", 16f, R.color.text, bold = true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         val statusRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -794,13 +833,26 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
         col.addView(header, LinearLayout.LayoutParams(-1, -2))
 
+        // TV | Fan
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = rounded(R.color.surface, 20)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        tvTab = tab("TV", R.drawable.ic_tv) { switchMode(fan = false) }
+        fanTab = tab("Fan", R.drawable.ic_fan) { switchMode(fan = true) }
+        tabs.addView(tvTab, LinearLayout.LayoutParams(0, dp(36), 1f))
+        tabs.addView(fanTab, LinearLayout.LayoutParams(0, dp(36), 1f))
+        col.addView(tabs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+
         // App shortcuts
         appsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        col.addView(HorizontalScrollView(this).apply {
+        appsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             clipToPadding = false
             addView(appsRow)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        }
+        col.addView(appsScroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         renderApps()
 
         val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -870,6 +922,8 @@ class MainActivity : Activity() {
         ), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
         col.addView(controls, LinearLayout.LayoutParams(-1, 0, 1f))
+        fanPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        col.addView(fanPanel, LinearLayout.LayoutParams(-1, 0, 1f))
         showNavigation()
         setReady(false)
         return ScrollView(this).apply { isFillViewport = true; addView(col, FrameLayout.LayoutParams(-1, -2)) }
@@ -884,7 +938,7 @@ class MainActivity : Activity() {
                 glow = (color(R.color.accent) and 0x00FFFFFF) or 0x40000000,
                 hint = color(R.color.muted),
                 edge = color(R.color.accent),
-            )) { code, dir -> send(code, dir) }
+            ), onKey = { code, dir -> send(code, dir) }, sensitivity = sensitivity)
             navHost.addView(pad, FrameLayout.LayoutParams(-1, -1))
         } else {
             navHost.addView(buildDpad(), FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
@@ -1175,7 +1229,9 @@ class MainActivity : Activity() {
 
     private var sonySection: View? = null
 
-    private fun openSettings(atSony: Boolean = false) {
+    private var fanSection: View? = null
+
+    private fun openSettings(atSony: Boolean = false, atFan: Boolean = false) {
         renderSettings()
         remotePanel.visibility = View.GONE
         devicesPanel.visibility = View.GONE
@@ -1183,6 +1239,7 @@ class MainActivity : Activity() {
         val scroll = settingsPanel as ScrollView
         scroll.scrollTo(0, 0)
         if (atSony) scroll.post { sonySection?.let { scroll.smoothScrollTo(0, it.top) } }
+        if (atFan) scroll.post { fanSection?.let { scroll.smoothScrollTo(0, it.top) } }
     }
 
     private fun closeSettings() {
@@ -1190,6 +1247,7 @@ class MainActivity : Activity() {
         remotePanel.visibility = View.VISIBLE
         renderApps()
         showNavigation()
+        applyMode()
     }
 
     private fun buildSettingsPanel(): View {
@@ -1267,6 +1325,16 @@ class MainActivity : Activity() {
             })
         }
 
+        section(body, "Trackpad sensitivity") { card ->
+            for ((key, title, detail) in listOf(
+                Triple("low", "Low", "Longer swipe per step. Most precise."),
+                Triple("medium", "Medium", "Recommended."),
+                Triple("high", "High", "Shorter swipe per step. Fastest."),
+            )) card.addView(optionRow(title, detail, sensitivity == key) { sensitivity = key; renderSettings() })
+        }
+
+        fanSection = section(body, "Atomberg fan") { card -> renderFanSettings(card) }
+
         section(body, "Apps on the remote") { card ->
             val apps = appStore.load()
             if (apps.isEmpty()) card.addView(text("No apps yet.", 14f, R.color.muted).apply { setPadding(dp(16), dp(14), dp(16), dp(14)) })
@@ -1294,7 +1362,7 @@ class MainActivity : Activity() {
             val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(16)) }
             val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
             pad.addView(text("${getString(R.string.app_name)} $version", 15f, R.color.text, bold = true))
-            pad.addView(text("No ads. No tracking. The app only talks to your TV on your home network.", 13f, R.color.muted),
+            pad.addView(text("No ads. No tracking. The app talks to your TV on your home network, and to Atomberg's servers only if you connect a fan over Wi-Fi.", 13f, R.color.muted),
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
             pad.addView(chip("Privacy policy", null, R.color.surface_hi) {
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL))) }
@@ -1335,6 +1403,382 @@ class MainActivity : Activity() {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    // ---------------------------------------------------------------- TV | Fan
+
+    private fun tab(label: String, iconRes: Int, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTypeface(typeface, Typeface.BOLD)
+        val d = getDrawable(iconRes)!!.mutate().apply { setBounds(0, 0, dp(18), dp(18)) }
+        setCompoundDrawablesRelative(d, null, null, null)
+        compoundDrawablePadding = dp(6)
+        setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); onClick() }
+    }
+
+    private fun styleTab(tab: TextView, selected: Boolean) {
+        val fg = color(if (selected) R.color.accent else R.color.muted)
+        tab.setTextColor(fg)
+        tab.compoundDrawablesRelative[0]?.setTint(fg)
+        tab.background = if (selected) rounded(R.color.accent_container, 16) else ripple(null)
+    }
+
+    private fun switchMode(fan: Boolean) {
+        if (fanMode == fan) return
+        fanMode = fan
+        if (keyboardBar.visibility == View.VISIBLE) hideKeyboardBar()
+        applyMode()
+    }
+
+    /** Shows the TV controls or the fan page, and points the header at the TV or the fan. */
+    private fun applyMode() {
+        if (!::fanPanel.isInitialized) return
+        val f = fanMode
+        styleTab(tvTab, !f); styleTab(fanTab, f)
+        appsScroll.visibility = if (f) View.GONE else View.VISIBLE
+        remoteControls.visibility = if (f) View.GONE else View.VISIBLE
+        fanPanel.visibility = if (f) View.VISIBLE else View.GONE
+        headerIcon.setImageResource(if (f) R.drawable.ic_fan else R.drawable.ic_tv)
+        if (f) {
+            renderFanPanel()
+            refreshFan()
+        } else {
+            main.removeCallbacks(fanPoll)
+            tvName.text = savedName ?: savedHost ?: "Choose a TV"
+            val (t, st, retry) = tvStatus
+            if (savedHost == null) showNoTv() else setStatus(t, st, retry)
+            setReady(remote?.isReady == true)
+        }
+    }
+
+    /** TV power reported over the remote connection; drives "fan follows TV". */
+    private fun onTvPower(on: Boolean) {
+        val before = lastTvOn
+        lastTvOn = on
+        if (before == null || before == on) return // first report is the current state, not a change
+        val follow = fan.follow
+        val target = when {
+            on && follow != FanController.Follow.OFF -> true
+            !on && follow == FanController.Follow.ON_AND_OFF_WITH_TV -> false
+            else -> return
+        }
+        fan.setPower(target) { r ->
+            main.post {
+                if (r.isSuccess) {
+                    toast(if (target) "TV on, so the fan is on" else "TV off, so the fan is off")
+                    fanState = fanState?.copy(power = target)
+                    if (fanMode) renderFanPanel()
+                } else toast("Fan: ${r.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- fan page
+
+    private val fanPoll = object : Runnable {
+        override fun run() { refreshFan(); main.postDelayed(this, 15_000) }
+    }
+
+    private fun refreshFan() {
+        main.removeCallbacks(fanPoll)
+        if (!fanMode || !started) return
+        if (fan.wifiReady) {
+            fan.refreshState { r ->
+                main.post {
+                    r.onSuccess { fanState = it }
+                    r.onFailure { setStatus("Wi-Fi: ${it.message}", Status.ERROR, fromFan = true) }
+                    if (fanMode) renderFanPanel(r.isSuccess)
+                }
+            }
+            main.postDelayed(fanPoll, 15_000)
+        }
+    }
+
+    private fun fanHeader(ok: Boolean = true) {
+        tvName.text = if (fan.configured) fan.fanName else "Set up your fan"
+        when (fan.route) {
+            FanController.Route.WIFI -> if (ok) {
+                val s = fanState
+                setStatus(when {
+                    s == null -> "Wi-Fi · checking…"
+                    !s.online -> "Wi-Fi · fan is offline"
+                    !s.power -> "Wi-Fi · off"
+                    else -> "Wi-Fi · speed ${if (s.speed >= 6) "Boost" else s.speed.toString()}"
+                }, if (s?.online == false) Status.ERROR else Status.OK, fromFan = true)
+            }
+            FanController.Route.IR -> setStatus("Infrared · point your phone at the fan", Status.OK, fromFan = true)
+            null -> setStatus("Tap here to set up", Status.BUSY, fromFan = true)
+        }
+    }
+
+    private fun renderFanPanel(ok: Boolean = true) {
+        fanHeader(ok)
+        val p = fanPanel
+        p.removeAllViews()
+        if (!fan.configured) {
+            p.addView(icon(R.drawable.ic_fan, R.color.muted), LinearLayout.LayoutParams(dp(56), dp(56)).apply { topMargin = dp(48) })
+            p.addView(text("Control your Atomberg fan", 18f, R.color.text, bold = true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            p.addView(text(if (fan.hasIrBlaster) "Use Wi-Fi (Atomberg account) or this phone's IR blaster."
+                else "Connect it over Wi-Fi with your Atomberg account. This phone has no IR blaster.",
+                14f, R.color.muted).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            p.addView(chip("Set up fan", R.drawable.ic_settings, R.color.accent_container, R.color.accent) { openSettings(atFan = true) },
+                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
+            return
+        }
+        val s = fanState
+        val wifi = fan.route == FanController.Route.WIFI
+        val on = s?.power == true
+
+        // Big power button
+        val power = iconButton(R.drawable.ic_power, "Fan power", 96,
+            bg = if (on) R.color.accent_container else R.color.surface, tint = if (on) R.color.accent else R.color.text)
+        bindTap(power) { fanPowerToggle() }
+        p.addView(power, LinearLayout.LayoutParams(dp(96), dp(96)).apply { topMargin = dp(20) })
+        p.addView(text(when {
+            !wifi -> "Power"
+            s == null -> "…"
+            on -> "On"
+            else -> "Off"
+        }, 13f, R.color.muted).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        // Speeds 1–5 and Boost
+        p.addView(text("SPEED", 12f, R.color.muted, bold = true).apply { letterSpacing = 0.08f },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
+        val current = if (wifi) s?.takeIf { it.power }?.speed else irSpeed
+        for (row in listOf(1..3, 4..6)) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (n in row) {
+                val sel = current == n
+                val b = TextView(this).apply {
+                    text = if (n == 6) "Boost" else n.toString()
+                    textSize = if (n == 6) 15f else 18f
+                    gravity = Gravity.CENTER
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(color(if (sel) R.color.accent else R.color.text))
+                    background = rounded(if (sel) R.color.accent_container else R.color.surface, 16)
+                    contentDescription = if (n == 6) "Boost" else "Speed $n"
+                }
+                bindTap(b) { fanSpeed(n) }
+                r.addView(b, LinearLayout.LayoutParams(0, dp(56), 1f).apply { if (n != row.first) marginStart = dp(10) })
+            }
+            p.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
+
+        // Sleep · Timer · Light
+        val extras = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun tile(iconRes: Int, label: String, active: Boolean, first: Boolean, action: () -> Unit) {
+            val t = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = rounded(if (active) R.color.accent_container else R.color.surface, 16)
+                contentDescription = label
+                addView(icon(iconRes, if (active) R.color.accent else R.color.text), LinearLayout.LayoutParams(dp(24), dp(24)))
+                addView(text(label, 12f, if (active) R.color.accent else R.color.muted).apply { gravity = Gravity.CENTER },
+                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+            }
+            bindTap(t, action)
+            extras.addView(t, LinearLayout.LayoutParams(0, dp(72), 1f).apply { if (!first) marginStart = dp(10) })
+        }
+        tile(R.drawable.ic_sleep, "Sleep", s?.sleep == true, true) { fanSleep() }
+        tile(R.drawable.ic_timer, if (wifi && (s?.timerHours ?: 0) > 0) "Timer ${s!!.timerHours} h" else "Timer",
+            (s?.timerHours ?: 0) > 0, false) { fanTimer() }
+        tile(R.drawable.ic_light, "Light", s?.light == true, false) { fanLight() }
+        p.addView(extras, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+
+        // Light brightness / colour, only on fans that support it (Wi-Fi only)
+        val info = fan.fanInfo
+        if (wifi && info != null && info.colorModes) {
+            val modes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            for (m in listOf("warm", "cool", "daylight")) {
+                modes.addView(chip(m.replaceFirstChar { it.uppercase() }, null,
+                    if (s?.lightMode == m) R.color.accent_container else R.color.surface,
+                    if (s?.lightMode == m) R.color.accent else R.color.text, small = true) {
+                    fanCommand({ c, id -> c.lightMode(id, m) }, null) { fanState = fanState?.copy(light = true, lightMode = m) }
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+            }
+            p.addView(modes, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+        if (wifi && info != null && info.dimmable) {
+            p.addView(android.widget.SeekBar(this).apply {
+                max = 99
+                progress = ((s?.brightness ?: 100) - 1).coerceIn(0, 99)
+                contentDescription = "Light brightness"
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar?, v: Int, fromUser: Boolean) {}
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
+                        val pct = (sb?.progress ?: 99) + 1
+                        fanCommand({ c, id -> c.brightness(id, pct) }, null) { fanState = fanState?.copy(light = true, brightness = pct) }
+                    }
+                })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+
+        p.addView(text(when (fan.route) {
+            FanController.Route.WIFI -> if (fan.irReady) "Using Wi-Fi · falls back to infrared" else "Using Wi-Fi"
+            else -> "Using infrared · point the top of your phone at the fan"
+        }, 12f, R.color.muted).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+    }
+
+    /**
+     * Sends a fan command, Wi-Fi first and infrared as the fallback. [optimistic] updates the
+     * shown state straight away when Wi-Fi accepted it; the next poll confirms it.
+     */
+    private fun fanCommand(
+        wifi: ((AtombergCloud, String) -> Unit)?,
+        ir: AtombergIr.Button?,
+        optimistic: () -> Unit = {},
+    ) {
+        fan.command(wifi, ir) { r ->
+            main.post {
+                r.onSuccess { route -> if (route == FanController.Route.WIFI) optimistic() }
+                r.onFailure { toast("Fan: ${it.message}") }
+                if (fanMode) renderFanPanel()
+                if (r.getOrNull() == FanController.Route.WIFI) main.postDelayed({ refreshFan() }, 2500)
+            }
+        }
+    }
+
+    private fun fanPowerToggle() {
+        val target = fanState?.power?.not() ?: true
+        fanCommand({ c, id -> c.power(id, target) }, AtombergIr.Button.POWER) { fanState = fanState?.copy(power = target) }
+    }
+
+    private fun fanSpeed(n: Int) {
+        irSpeed = n
+        fanCommand({ c, id -> c.speed(id, n) }, AtombergIr.speedButton(n)) { fanState = fanState?.copy(power = true, speed = n) }
+    }
+
+    private fun fanSleep() {
+        val target = fanState?.sleep?.not() ?: true
+        fanCommand({ c, id -> c.sleep(id, target) }, AtombergIr.Button.SLEEP) { fanState = fanState?.copy(sleep = target) }
+    }
+
+    private fun fanLight() {
+        val target = fanState?.light?.not() ?: true
+        fanCommand({ c, id -> c.light(id, target) }, AtombergIr.Button.LIGHT) { fanState = fanState?.copy(light = target) }
+    }
+
+    private fun fanTimer() {
+        if (fan.route != FanController.Route.WIFI) {
+            // The remote's timer button steps through 1, 2, 3, 6 h and off; the fan beeps/blinks to show it.
+            fanCommand(null, AtombergIr.Button.TIMER)
+            return
+        }
+        val hours = listOf(0, 1, 2, 3, 6)
+        val current = hours.indexOf(fanState?.timerHours ?: 0).coerceAtLeast(0)
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Fan timer")
+            .setSingleChoiceItems(AtombergCloud.TIMER_LABELS.toTypedArray(), current) { d, which ->
+                d.dismiss()
+                fanCommand({ c, id -> c.timer(id, which) }, null) { fanState = fanState?.copy(timerHours = hours[which]) }
+            }
+            .show()
+    }
+
+    // ---------------------------------------------------------------- fan settings
+
+    private fun renderFanSettings(card: LinearLayout) {
+        val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(16)) }
+        card.addView(pad)
+
+        // Wi-Fi (official Atomberg API)
+        pad.addView(text("Wi-Fi (Atomberg account)", 15f, R.color.text, bold = true))
+        if (fan.wifiReady) {
+            pad.addView(text("● Connected to ${fan.fanName}", 14f, R.color.ok),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(chip("Choose another fan", null, R.color.surface_hi) { pickWifiFan() })
+            row.addView(chip("Disconnect", null, R.color.surface_hi) { fan.forgetWifi(); fanState = null; renderSettings() },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            pad.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        } else {
+            pad.addView(text("Shows the fan's real speed and lets the fan follow your TV. Create an API key and " +
+                "refresh token on Atomberg's developer portal using the account from the Atomberg Home app, then paste them here. " +
+                "Commands then go from your phone to Atomberg's servers.", 13f, R.color.muted).apply { setLineSpacing(0f, 1.15f) },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            pad.addView(chip("Open developer portal", null, R.color.surface_hi) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ATOMBERG_PORTAL))) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+            fun field(hintText: String) = EditText(this).apply {
+                hint = hintText
+                setTextColor(color(R.color.text)); setHintTextColor(color(R.color.muted))
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                background = rounded(R.color.surface_hi, 14)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                maxLines = 1
+            }
+            val key = field("API key")
+            val token = field("Refresh token")
+            pad.addView(key, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            pad.addView(token, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            val status = text("", 13f, R.color.muted)
+            pad.addView(chip("Connect", null, R.color.accent_container, R.color.accent) {
+                if (key.text.isBlank() || token.text.isBlank()) return@chip toast("Paste both the API key and the refresh token")
+                status.setTextColor(color(R.color.muted)); status.text = "Connecting to Atomberg…"
+                fan.connectWifi(key.text.toString(), token.text.toString()) { r ->
+                    main.post {
+                        r.onSuccess { fans ->
+                            when (fans.size) {
+                                0 -> { status.setTextColor(color(R.color.danger)); status.text = "No fans found on this Atomberg account." }
+                                1 -> { fan.chooseFan(fans[0]); toast("Connected to ${fans[0].name}"); renderSettings() }
+                                else -> pickWifiFan(fans)
+                            }
+                        }
+                        r.onFailure { status.setTextColor(color(R.color.danger)); status.text = it.message }
+                    }
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+            pad.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+
+        // Infrared
+        pad.addView(text("Infrared", 15f, R.color.text, bold = true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+        if (fan.hasIrBlaster) {
+            pad.addView(text("This phone has an IR blaster. Works with the fan's own remote codes, no account needed.",
+                13f, R.color.muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            pad.addView(chip(if (fan.useIr) "✓ Infrared on" else "Infrared off", null,
+                if (fan.useIr) R.color.accent_container else R.color.surface_hi, if (fan.useIr) R.color.accent else R.color.text) {
+                fan.useIr = !fan.useIr; renderSettings()
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        } else {
+            pad.addView(text("This phone has no IR blaster, so only Wi-Fi control is possible.", 13f, R.color.muted),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        }
+
+        // Fan follows TV
+        pad.addView(text("Fan follows TV", 15f, R.color.text, bold = true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+        pad.addView(text(if (fan.wifiReady) "Works while this app is open and connected to the TV."
+            else "Needs the Wi-Fi connection above (infrared can only toggle power, so it could switch the fan off by mistake).",
+            13f, R.color.muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        for ((f, title) in listOf(
+            FanController.Follow.OFF to "Off",
+            FanController.Follow.ON_WITH_TV to "Turn the fan on when the TV turns on",
+            FanController.Follow.ON_AND_OFF_WITH_TV to "Turn the fan on and off with the TV",
+        )) {
+            pad.addView(optionRow(title, "", fan.follow == f) {
+                if (f != FanController.Follow.OFF && !fan.wifiReady) return@optionRow toast("Connect the fan over Wi-Fi first")
+                fan.follow = f; renderSettings()
+            }.apply { setPadding(0, dp(8), 0, dp(8)); background = null }, LinearLayout.LayoutParams(-1, -2))
+        }
+    }
+
+    private fun pickWifiFan(known: List<AtombergCloud.Fan>? = null) {
+        if (known == null) {
+            val key = fan.apiKey ?: return; val token = fan.refreshToken ?: return
+            fan.connectWifi(key, token) { r -> main.post { r.onSuccess { pickWifiFan(it) }; r.onFailure { toast("Atomberg: ${it.message}") } } }
+            return
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Which fan?")
+            .setItems(known.map { "${it.name}${if (it.model.isNotBlank()) " · ${it.model}" else ""}" }.toTypedArray()) { _, i ->
+                fan.chooseFan(known[i]); fanState = null; toast("Connected to ${known[i].name}"); renderSettings()
+            }
+            .show()
+    }
 
     // ---------------------------------------------------------------- view helpers
 
@@ -1499,6 +1943,9 @@ class MainActivity : Activity() {
         private const val KEY_MENU_ACTION = "menu_action"
         private const val KEY_MENU_HINT_SHOWN = "menu_hint_shown"
         private const val KEY_SONY_PSK = "sony_psk"
+        private const val KEY_FAN_MODE = "fan_mode"
+        private const val KEY_SENSITIVITY = "trackpad_sensitivity"
+        const val ATOMBERG_PORTAL = "https://developer.atomberg-iot.com"
         private const val KEY_SONY_HOST = "sony_host"
         private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         fun isIpv4(host: String) = IPV4.matches(host)

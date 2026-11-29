@@ -39,10 +39,14 @@ class ClientIdentity(val privateKey: PrivateKey, val certificate: X509Certificat
                 }
             }
             val identity = generate(commonName)
-            ks.load(null, null)
-            ks.setKeyEntry(ALIAS, identity.privateKey, PASSWORD, arrayOf(identity.certificate))
-            file.parentFile?.mkdirs()
-            file.outputStream().use { ks.store(it, PASSWORD) }
+            // Saving can fail (e.g. storage unavailable). The key still works for this session;
+            // the TV would just ask to pair again next time.
+            runCatching {
+                ks.load(null, null)
+                ks.setKeyEntry(ALIAS, identity.privateKey, PASSWORD, arrayOf(identity.certificate))
+                file.parentFile?.mkdirs()
+                file.outputStream().use { ks.store(it, PASSWORD) }
+            }
             return identity
         }
 

@@ -14,7 +14,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import com.redemption.tvremote.protocol.KeyCode
 import com.redemption.tvremote.protocol.KeyDirection
-import kotlin.math.abs
+import com.redemption.tvremote.protocol.SwipeStepper
 import kotlin.math.hypot
 
 /**
@@ -28,12 +28,17 @@ class TrackpadView(
     context: Context,
     private val colors: Colors,
     private val onKey: (code: Int, direction: KeyDirection) -> Unit,
+    /** "low", "medium" or "high": how far the finger travels per D-pad step. */
+    sensitivity: String = "medium",
 ) : View(context) {
 
     data class Colors(val surface: Int, val dots: Int, val glow: Int, val hint: Int, val edge: Int)
 
     private val density = resources.displayMetrics.density
-    private val stepPx = 34 * density
+    private val stepper = SwipeStepper(
+        (SwipeStepper.STEP_DP[sensitivity] ?: SwipeStepper.STEP_DP.getValue("medium")) * density,
+        SwipeStepper.FLICK_MIN_DP * density,
+    )
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val radius = 28 * density
 
@@ -48,7 +53,6 @@ class TrackpadView(
 
     private var downX = 0f; private var downY = 0f
     private var lastX = 0f; private var lastY = 0f
-    private var accX = 0f; private var accY = 0f
     private var moved = false
     private var longSent = false
     private var touching = false
@@ -115,27 +119,28 @@ class TrackpadView(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
-                accX = 0f; accY = 0f
+                stepper.start(e.eventTime)
                 moved = false; longSent = false; touching = true
                 postDelayed(longPress, 500)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
-                accX += e.x - lastX
-                accY += e.y - lastY
+                val key = stepper.move(e.x - lastX, e.y - lastY, e.eventTime)
                 lastX = e.x; lastY = e.y
                 if (!moved && hypot(e.x - downX, e.y - downY) > touchSlop && !longSent) {
                     moved = true
                     removeCallbacks(longPress)
                 }
-                if (moved) emitSteps()
+                if (moved && key != null) step(key)
                 invalidate()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
                 touching = false
+                val flick = if (e.actionMasked == MotionEvent.ACTION_UP && !longSent) stepper.end(e.eventTime) else null
                 when {
                     longSent -> onKey(KeyCode.DPAD_CENTER, KeyDirection.END_LONG)
+                    flick != null -> step(flick)
                     !moved && e.actionMasked == MotionEvent.ACTION_UP -> {
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         onKey(KeyCode.DPAD_CENTER, KeyDirection.SHORT)
@@ -147,25 +152,10 @@ class TrackpadView(
         return true
     }
 
-    private fun emitSteps() {
-        var guard = 0
-        while (guard++ < 6) {
-            val horizontal = abs(accX) >= abs(accY)
-            val amount = if (horizontal) accX else accY
-            if (abs(amount) < stepPx) return
-            val key = when {
-                horizontal && amount > 0 -> KeyCode.DPAD_RIGHT
-                horizontal -> KeyCode.DPAD_LEFT
-                amount > 0 -> KeyCode.DPAD_DOWN
-                else -> KeyCode.DPAD_UP
-            }
-            // Keep the remainder on the moving axis; drop drift on the other one.
-            if (horizontal) { accX -= Math.signum(accX) * stepPx; accY = 0f }
-            else { accY -= Math.signum(accY) * stepPx; accX = 0f }
-            onKey(key, KeyDirection.SHORT)
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            flashDir = key
-            flash.cancel(); flash.start()
-        }
+    private fun step(key: Int) {
+        onKey(key, KeyDirection.SHORT)
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        flashDir = key
+        flash.cancel(); flash.start()
     }
 }
