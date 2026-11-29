@@ -17,6 +17,9 @@ It contains no ads, no analytics and no third-party SDKs, and it only talks to y
   over Wi-Fi (Atomberg's official developer API, with your own API key) or the phone's IR blaster,
   using the original remote's codes. "Fan follows TV" turns the fan on (and optionally off) with the TV
   while the app is open.
+- **IR power for the TV**: on phones with an IR blaster, an IR button in the header switches the TV on or
+  off even when it's fully off (Sony, Samsung, LG codes). On the Fan page, "TV + Fan on/off" switches both,
+  using exact on/off codes where possible.
 - **Trackpad**: swipe to move, tap for OK, hold for a long-press OK. Switch to a classic
   D-pad with the chip in its corner or in ⚙.
 - Back, Home, Power, Input

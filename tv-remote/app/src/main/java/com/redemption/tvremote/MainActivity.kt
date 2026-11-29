@@ -49,6 +49,7 @@ import com.redemption.tvremote.protocol.PairingClient
 import com.redemption.tvremote.protocol.RemoteClient
 import com.redemption.tvremote.protocol.SonyBravia
 import com.redemption.tvremote.protocol.TextSync
+import com.redemption.tvremote.protocol.TvIr
 import java.net.URL
 import java.io.File
 import java.net.ConnectException
@@ -122,6 +123,12 @@ class MainActivity : Activity() {
     private var fanMode: Boolean
         get() = prefs.getBoolean(KEY_FAN_MODE, false)
         set(v) { prefs.edit().putBoolean(KEY_FAN_MODE, v).apply() }
+    /** TV brand for the infrared power codes. */
+    private var tvIrBrand: TvIr.Brand
+        get() = runCatching { TvIr.Brand.valueOf(prefs.getString(KEY_TV_IR_BRAND, null)!!) }.getOrDefault(TvIr.Brand.SONY)
+        set(v) { prefs.edit().putString(KEY_TV_IR_BRAND, v.name).apply() }
+    private val irBlaster by lazy { IrBlaster(this, prefs) }
+    private val hasIr: Boolean get() = irBlaster.available
     private var sensitivity: String
         get() = prefs.getString(KEY_SENSITIVITY, "medium") ?: "medium"
         set(v) { prefs.edit().putString(KEY_SENSITIVITY, v).apply() }
@@ -314,6 +321,15 @@ class MainActivity : Activity() {
                     }
 
                     override fun onDeviceInfo(model: String, vendor: String) {
+                        if (!prefs.contains(KEY_TV_IR_BRAND)) {
+                            val brand = when {
+                                vendor.contains("sony", true) || model.contains("bravia", true) -> TvIr.Brand.SONY
+                                vendor.contains("samsung", true) -> TvIr.Brand.SAMSUNG
+                                vendor.contains("lg", true) -> TvIr.Brand.LG
+                                else -> null
+                            }
+                            if (brand != null) main.post { tvIrBrand = brand }
+                        }
                         if (vendor.contains("sony", true) || model.contains("bravia", true)) {
                             main.post { if (remote === client) suggestSonySetup() }
                         }
@@ -827,7 +843,8 @@ class MainActivity : Activity() {
         header.addView(device, LinearLayout.LayoutParams(0, dp(60), 1f))
         header.addView(iconButton(R.drawable.ic_settings, "Remote settings", 48).apply {
             setOnClickListener { openSettings() }
-        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(if (hasIr) 8 else 10) })
+        if (hasIr) header.addView(irPowerButton(), LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
         header.addView(key(R.drawable.ic_power, "Power", KeyCode.POWER, Hold.NONE, 48,
             bg = R.color.danger_container, tint = R.color.danger),
             LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(10) })
@@ -1333,6 +1350,18 @@ class MainActivity : Activity() {
             )) card.addView(optionRow(title, detail, sensitivity == key) { sensitivity = key; renderSettings() })
         }
 
+        if (hasIr) section(body, "TV power by infrared") { card ->
+            val pad = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(6)) }
+            pad.addView(text("The IR button at the top switches the TV on or off with this phone's IR blaster, " +
+                "even when the TV is fully off. Point the phone at the TV.", 13f, R.color.muted))
+            card.addView(pad)
+            TvIr.Brand.entries.forEach { b ->
+                card.addView(optionRow(b.label, if (b == TvIr.Brand.SONY) "Separate on and off codes" else "Power toggle", tvIrBrand == b) {
+                    tvIrBrand = b; renderSettings()
+                })
+            }
+        }
+
         fanSection = section(body, "Atomberg fan") { card -> renderFanSettings(card) }
 
         section(body, "Apps on the remote") { card ->
@@ -1544,6 +1573,15 @@ class MainActivity : Activity() {
             else -> "Off"
         }, 13f, R.color.muted).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
+        // TV + fan together
+        if (hasIr || remote?.isReady == true || sonyPsk != null) {
+            val combo = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            combo.addView(chip("TV + Fan on", R.drawable.ic_power, R.color.surface, R.color.text, small = true) { comboPower(true) })
+            combo.addView(chip("TV + Fan off", R.drawable.ic_power, R.color.surface, R.color.text, small = true) { comboPower(false) },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+            p.addView(combo, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        }
+
         // Speeds 1–5 and Boost
         p.addView(text("SPEED", 12f, R.color.muted, bold = true).apply { letterSpacing = 0.08f },
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(18) })
@@ -1677,6 +1715,46 @@ class MainActivity : Activity() {
                 fanCommand({ c, id -> c.timer(id, which) }, null) { fanState = fanState?.copy(timerHours = hours[which]) }
             }
             .show()
+    }
+
+    // ---------------------------------------------------------------- TV power by infrared
+
+    private fun irPowerButton(): View = FrameLayout(this).apply {
+        background = circle(R.color.surface)
+        contentDescription = "TV power by infrared"
+        addView(icon(R.drawable.ic_power, R.color.warn), FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER).apply { bottomMargin = dp(6) })
+        addView(text("IR", 9f, R.color.warn, bold = true), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(5) })
+        bindTap(this) { sendTvIr(tvIrBrand.powerToggle(), "TV power sent by infrared") }
+    }
+
+    private fun sendTvIr(code: TvIr.Code, confirm: String? = null): Boolean {
+        if (!hasIr) return false.also { toast("This phone has no IR blaster") }
+        return runCatching { irBlaster.transmit(code.carrierHz, code.pattern) }
+            .onSuccess { confirm?.let { toast(it) } }
+            .onFailure { toast("Infrared failed: ${it.message}") }
+            .isSuccess
+    }
+
+    /**
+     * Switches TV and fan together. Uses exact on/off commands wherever the TV or fan
+     * allows it, so "on" never toggles something off that was already on.
+     */
+    private fun comboPower(on: Boolean) {
+        val r = remote?.takeIf { it.isReady }
+        val tvKnownOn = lastTvOn
+        val tvDone = when {
+            on && r != null && tvKnownOn == true -> "already on"
+            !on && r != null && tvKnownOn != false -> { r.sendKey(KeyCode.POWER); "off" }
+            on && r != null && tvKnownOn == false -> { r.sendKey(KeyCode.POWER); "on" }
+            hasIr -> {
+                val discrete = if (on) tvIrBrand.powerOn() else tvIrBrand.powerOff()
+                if (sendTvIr(discrete ?: tvIrBrand.powerToggle())) (if (on) "on" else "off") + " (infrared)" else null
+            }
+            on && sonyPsk != null -> { powerOnViaSony(); "on" }
+            else -> null
+        }
+        fanCommand({ c, id -> c.power(id, on) }, AtombergIr.Button.POWER) { fanState = fanState?.copy(power = on) }
+        toast(if (tvDone != null) "TV $tvDone · fan ${if (on) "on" else "off"}" else "Fan ${if (on) "on" else "off"} · couldn't reach the TV")
     }
 
     // ---------------------------------------------------------------- fan settings
@@ -1945,6 +2023,7 @@ class MainActivity : Activity() {
         private const val KEY_SONY_PSK = "sony_psk"
         private const val KEY_FAN_MODE = "fan_mode"
         private const val KEY_SENSITIVITY = "trackpad_sensitivity"
+        private const val KEY_TV_IR_BRAND = "tv_ir_brand"
         const val ATOMBERG_PORTAL = "https://developer.atomberg-iot.com"
         private const val KEY_SONY_HOST = "sony_host"
         private val IPV4 = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")

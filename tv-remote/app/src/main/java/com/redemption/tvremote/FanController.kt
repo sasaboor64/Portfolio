@@ -2,7 +2,6 @@ package com.redemption.tvremote
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.hardware.ConsumerIrManager
 import com.redemption.tvremote.protocol.AtombergCloud
 import com.redemption.tvremote.protocol.AtombergIr
 import java.util.concurrent.Executors
@@ -16,11 +15,11 @@ class FanController(context: Context, private val prefs: SharedPreferences) {
     enum class Route { WIFI, IR }
     enum class Follow { OFF, ON_WITH_TV, ON_AND_OFF_WITH_TV }
 
-    private val ir = context.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+    private val ir = IrBlaster(context, prefs)
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "fan") }
     @Volatile private var cloudClient: AtombergCloud? = null
 
-    val hasIrBlaster: Boolean get() = runCatching { ir?.hasIrEmitter() == true }.getOrDefault(false)
+    val hasIrBlaster: Boolean get() = ir.available
 
     var apiKey: String?
         get() = prefs.getString(K_API_KEY, null)
@@ -102,7 +101,7 @@ class FanController(context: Context, private val prefs: SharedPreferences) {
                 wifiError = r.exceptionOrNull()
             }
             if (irReady && irButton != null) {
-                val r = runCatching { ir!!.transmit(AtombergIr.CARRIER_HZ, irButton.pattern) }
+                val r = runCatching { ir.transmit(AtombergIr.CARRIER_HZ, irButton.pattern) }
                 return@execute done(r.map { Route.IR })
             }
             done(Result.failure(wifiError ?: IllegalStateException(
