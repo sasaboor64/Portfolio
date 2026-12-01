@@ -322,6 +322,7 @@ class MainActivity : Activity() {
                     override fun onReady() {
                         main.post {
                             if (remote !== client) return@post
+                            failuresInRow = 0; rejectionsInRow = 0
                             // First connection after pairing: remember the TV's certificate.
                             if (pin == null) client.serverPin?.let { prefs.edit().putString(pinKey(host), it).apply() }
                             // Keep looking only if we're on a non-IPv4 address (see healAddress).
@@ -367,10 +368,17 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Failed connection attempts in a row (reset when the TV accepts us). */
+    private var failuresInRow = 0
+    private var rejectionsInRow = 0
+
     private fun onRemoteLost(host: String, error: Throwable?, beforeReady: Boolean) {
         remote = null
         setReady(false)
         if (!started) return
+        if (!beforeReady) { failuresInRow = 0; rejectionsInRow = 0 }
+        fun retryIn(ms: Long) = main.postAtTime({ if (started && savedHost == host && remote == null) openRemote(host) },
+            RECONNECT, SystemClock.uptimeMillis() + ms)
         when {
             error is ConnectException || error is SocketTimeoutException ||
                 error is NoRouteToHostException || error is UnknownHostException ->
@@ -381,10 +389,39 @@ class MainActivity : Activity() {
                 main.postAtTime({ if (started && savedHost == host && remote == null) openRemote(host) }, RECONNECT,
                     SystemClock.uptimeMillis() + 10_000)
             }
+            beforeReady && RemoteClient.isAuthRejection(error) -> {
+                // The TV refused this phone's certificate (or the TV's own certificate changed).
+                // Its remote service can briefly do that while starting up, so retry once; if it
+                // happens again, ask the user rather than popping up a pairing code on the TV.
+                rejectionsInRow++
+                if (rejectionsInRow < 2) {
+                    setStatus("Connecting…", Status.BUSY)
+                    retryIn(3000)
+                } else {
+                    setStatus("The TV doesn't recognise this phone", Status.ERROR, retry = true, actionLabel = "Tap to pair") {
+                        rejectionsInRow = 0
+                        setPaired(host, false)
+                        connect(host)
+                    }
+                }
+            }
             beforeReady -> {
-                // The TV refused us, or its certificate no longer matches: pair again.
-                setPaired(host, false)
-                startPairing(host)
+                // Accepted then dropped (TV booting, waking from standby, busy): temporary.
+                // Never a reason to pair again. Back off: 2 s, 5 s, 10 s, then every 20 s.
+                failuresInRow++
+                val delay = when (failuresInRow) { 1 -> 2000L; 2 -> 5000L; 3 -> 10_000L; else -> 20_000L }
+                if (failuresInRow < 4) {
+                    setStatus("TV isn't ready yet. Retrying…", Status.BUSY, retry = true)
+                } else {
+                    // A TV that forgot this phone can also look like this (the rejection isn't
+                    // always reported as such), so offer pairing, but keep retrying meanwhile.
+                    setStatus("TV keeps closing the connection", Status.ERROR, retry = true, actionLabel = "Tap to pair") {
+                        failuresInRow = 0
+                        setPaired(host, false)
+                        connect(host)
+                    }
+                }
+                retryIn(delay)
             }
             else -> {
                 setStatus("Connection lost. Reconnecting…", Status.BUSY)
@@ -726,17 +763,26 @@ class MainActivity : Activity() {
     /** Last TV status, kept while the fan page is showing so it can be restored. */
     private var tvStatus: Triple<String, Status, Boolean> = Triple("Not connected", Status.BUSY, false)
 
-    private fun setStatus(text: String, status: Status, retry: Boolean = false, fromFan: Boolean = false) {
-        if (!fromFan) tvStatus = Triple(text, status, retry)
+    /** What tapping the status does when it offers an action (default: reconnect). */
+    private var statusAction: (() -> Unit)? = null
+
+    private fun setStatus(
+        text: String, status: Status, retry: Boolean = false, fromFan: Boolean = false,
+        actionLabel: String = "Tap to retry", action: (() -> Unit)? = null,
+    ) {
+        if (!fromFan) { tvStatus = Triple(text, status, retry); statusAction = action }
         if (page != Page.TV && !fromFan) return
-        statusText.text = if (retry) "$text · Tap to retry" else text
+        statusText.text = if (retry) "$text · $actionLabel" else text
         statusText.setTextColor(color(if (status == Status.ERROR) R.color.danger else R.color.muted))
         (statusDot.background as GradientDrawable).setColor(color(when (status) {
             Status.OK -> R.color.ok
             Status.BUSY -> R.color.warn
             Status.ERROR -> R.color.danger
         }))
-        statusText.setOnClickListener(if (retry && !fromFan) View.OnClickListener { savedHost?.let { connect(it) } } else null)
+        statusText.setOnClickListener(if (retry && !fromFan) View.OnClickListener {
+            val a = statusAction
+            if (a != null) a() else savedHost?.let { connect(it) }
+        } else null)
         statusText.isClickable = retry
     }
 

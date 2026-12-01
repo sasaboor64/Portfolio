@@ -20,8 +20,8 @@ android {
         applicationId = "com.redemption.remoteplus"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "1.12"
+        versionCode = 14
+        versionName = "1.13"
     }
 
     // Two apps from one codebase:

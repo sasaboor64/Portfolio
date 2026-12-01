@@ -312,6 +312,74 @@ class FakeTvTest {
         }
     }
 
+    /** A TV whose remote port only accepts client certificates it has paired with. */
+    private fun strictServer(pairedClient: X509Certificate?): SSLServerSocket {
+        val ks = KeyStore.getInstance("PKCS12").apply { load(null, null) }
+        ks.setKeyEntry("tv", tvIdentity.privateKey, CharArray(0), arrayOf(tvIdentity.certificate))
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, CharArray(0)) }
+        val onlyPaired = object : X509TrustManager {
+            override fun checkClientTrusted(c: Array<out X509Certificate>?, a: String?) {
+                if (pairedClient == null || c?.firstOrNull()?.encoded?.contentEquals(pairedClient.encoded) != true)
+                    throw java.security.cert.CertificateException("not paired")
+            }
+            override fun checkServerTrusted(c: Array<out X509Certificate>?, a: String?) {}
+            override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
+        }
+        val ctx = SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, arrayOf(onlyPaired), SecureRandom()) }
+        return (ctx.serverSocketFactory.createServerSocket(0) as SSLServerSocket).apply { needClientAuth = true }
+    }
+
+    private fun connectAndGetError(port: Int, pin: String? = null): Throwable? {
+        val done = CountDownLatch(1)
+        var err: Throwable? = null
+        RemoteClient("127.0.0.1", phone, object : RemoteClient.Listener {
+            override fun onReady() = done.countDown()
+            override fun onDisconnected(error: Throwable?, beforeReady: Boolean) { err = error; done.countDown() }
+        }, port = port, expectedPin = pin).connect()
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+        return err
+    }
+
+    @Test
+    fun onlyARealRejectionCountsAsNeedingPairing() {
+        // A TV that has forgotten this phone rejects its certificate in the TLS handshake.
+        val strict = strictServer(pairedClient = null)
+        // Depending on timing, TLS reports it as the alert (recognised) or as a broken pipe /
+        // reset (indistinguishable from a drop; the app then offers pairing after 4 tries).
+        var recognised = 0
+        repeat(5) {
+            thread { runCatching { (strict.accept() as SSLSocket).use { it.startHandshake(); it.inputStream.read() } } }
+            val rejected = connectAndGetError(strict.localPort)
+            assertTrue("a rejection is an error: $rejected", rejected != null)
+            if (RemoteClient.isAuthRejection(rejected)) recognised++
+            else assertTrue("unrecognised rejections are transport errors: $rejected", rejected is java.io.IOException)
+        }
+        assertTrue("the certificate alert is recognised when TLS reports it", recognised > 0 ||
+            RemoteClient.isAuthRejection(javax.net.ssl.SSLHandshakeException("Received fatal alert: certificate_unknown")))
+        strict.close()
+
+        // A TV that is booting / waking: accepts, then just drops the connection. This must
+        // never count as "forgot this phone" (the bug: it made the app ask to pair again).
+        val flaky = serverSocket()
+        repeat(5) {
+            thread { runCatching { flaky.accept().close() } }
+            val dropped = connectAndGetError(flaky.localPort)
+            assertFalse("a dropped connection is not a rejection: $dropped", RemoteClient.isAuthRejection(dropped))
+        }
+        flaky.close()
+
+        // Our own pin check failing (TV identity changed) does count.
+        val other = serverSocket()
+        handshakeTv(other, 1)
+        val pinFail = connectAndGetError(other.localPort, pin = "00".repeat(32))
+        assertTrue("pin mismatch: $pinFail", RemoteClient.isAuthRejection(pinFail))
+        other.close()
+
+        assertFalse(RemoteClient.isAuthRejection(java.io.EOFException()))
+        assertFalse(RemoteClient.isAuthRejection(javax.net.ssl.SSLException("Connection reset")))
+        assertFalse(RemoteClient.isAuthRejection(null))
+    }
+
     @Test
     fun unpairedClientIsReportedAsDisconnectedBeforeReady() {
         val server = serverSocket()

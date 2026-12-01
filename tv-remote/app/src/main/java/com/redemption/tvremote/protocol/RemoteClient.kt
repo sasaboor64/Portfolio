@@ -218,6 +218,31 @@ class RemoteClient(
         TextField(status.string(2), status.int(3), status.int(4), status.string(6), status.int(1))
 
     companion object {
+        /**
+         * True only when the TV actually rejected this phone: it refused our client certificate
+         * during the TLS handshake (alerts like certificate_unknown / bad_certificate), or the
+         * TV's certificate no longer matches the one we pinned. Anything else (connection
+         * reset, end of stream, timeouts while the TV boots or wakes) is temporary.
+         */
+        fun isAuthRejection(error: Throwable?): Boolean {
+            var t = error
+            var depth = 0
+            while (t != null && depth++ < 8) {
+                if (t is java.security.cert.CertificateException) return true // our pin check
+                if (t is javax.net.ssl.SSLException) {
+                    val m = t.message?.lowercase().orEmpty()
+                    if (REJECTION_ALERTS.any { it in m }) return true
+                }
+                t = t.cause
+            }
+            return false
+        }
+
+        private val REJECTION_ALERTS = listOf(
+            "certificate_unknown", "bad_certificate", "unknown_ca", "certificate_required",
+            "access_denied", "unsupported_certificate", "certificate_revoked", "certificate_expired",
+        )
+
         const val DEFAULT_PORT = 6466
         const val PACKAGE_NAME = "atvremote"
         const val APP_VERSION = "1.0.0"
